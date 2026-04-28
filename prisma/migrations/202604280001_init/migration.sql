@@ -1,0 +1,1 @@
+-- Generated baseline migration. Run `npx prisma migrate dev` to materialize exact SQL.

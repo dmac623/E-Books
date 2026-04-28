@@ -1,0 +1,244 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  ADMIN
+  REVIEWER
+  APPROVER
+  READ_ONLY
+}
+
+enum OAuthProvider {
+  GMAIL
+  QUICKBOOKS
+}
+
+enum ReviewStatus {
+  REVIEW_QUEUE
+  NEEDS_MAPPING
+  DUPLICATE
+  APPROVED
+  CREATED_IN_QUICKBOOKS
+  REJECTED
+  SYNC_ERROR
+}
+
+enum SyncState {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+model User {
+  id           String         @id @default(cuid())
+  email        String         @unique
+  name         String?
+  passwordHash String
+  roles        UserRole[]
+  approvals    ApprovalRecord[]
+  auditLogs    AuditLog[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+}
+
+model Role {
+  id          String    @id @default(cuid())
+  name        RoleName  @unique
+  description String?
+  users       UserRole[]
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model AppSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  encrypted Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model OAuthConnection {
+  id                   String        @id @default(cuid())
+  provider             OAuthProvider
+  accountEmail         String?
+  encryptedAccessToken String
+  encryptedRefreshToken String?
+  tokenExpiresAt       DateTime?
+  scopes               String[]
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+}
+
+model Property {
+  id             String          @id @default(cuid())
+  name           String
+  quickbooksRef  String?         @unique
+  aliases        PropertyAlias[]
+  invoices       ExtractedInvoice[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model Supplier {
+  id             String           @id @default(cuid())
+  name           String
+  quickbooksRef  String?          @unique
+  email          String?
+  aliases        SupplierAlias[]
+  invoices       ExtractedInvoice[]
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+}
+
+model SupplierAlias {
+  id           String   @id @default(cuid())
+  supplierId   String
+  alias        String
+  senderEmail  String?
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, alias])
+}
+
+model PropertyAlias {
+  id         String   @id @default(cuid())
+  propertyId String
+  alias      String
+  keyword    String?
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@unique([propertyId, alias])
+}
+
+model GmailScanJob {
+  id           String      @id @default(cuid())
+  startedAt    DateTime    @default(now())
+  finishedAt   DateTime?
+  status       SyncState   @default(PENDING)
+  query        String
+  messagesSeen Int         @default(0)
+  errorMessage String?
+}
+
+model SourceEmail {
+  id             String            @id @default(cuid())
+  messageId      String            @unique
+  threadId       String?
+  sender         String
+  subject        String?
+  receivedAt     DateTime
+  gmailLink      String
+  metadata       Json
+  documents      InvoiceDocument[]
+  extracted      ExtractedInvoice[]
+  createdAt      DateTime          @default(now())
+}
+
+model InvoiceDocument {
+  id             String   @id @default(cuid())
+  sourceEmailId  String
+  filename       String
+  mimeType       String
+  storagePath    String
+  checksum       String
+  sourceEmail    SourceEmail @relation(fields: [sourceEmailId], references: [id], onDelete: Cascade)
+  invoice        ExtractedInvoice?
+  createdAt      DateTime @default(now())
+}
+
+model ExtractedInvoice {
+  id                     String              @id @default(cuid())
+  sourceEmailId          String
+  documentId             String              @unique
+  supplierId             String?
+  propertyId             String?
+  invoiceNumber          String?
+  invoiceDate            DateTime?
+  dueDate                DateTime?
+  totalAmount            Decimal             @db.Decimal(12,2)
+  taxAmount              Decimal?            @db.Decimal(12,2)
+  currency               String              @default("USD")
+  paymentTerms           String?
+  notes                  String?
+  fieldConfidence        Json
+  extractionPayload      Json
+  matchedAccount         String?
+  matchedDimensionType   String?
+  matchedDimensionValue  String?
+  duplicateOfInvoiceId   String?
+  reviewStatus           ReviewStatus        @default(REVIEW_QUEUE)
+  sourceEmail            SourceEmail         @relation(fields: [sourceEmailId], references: [id], onDelete: Cascade)
+  document               InvoiceDocument     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  supplier               Supplier?           @relation(fields: [supplierId], references: [id])
+  property               Property?           @relation(fields: [propertyId], references: [id])
+  lineItems              InvoiceLineItem[]
+  approvals              ApprovalRecord[]
+  syncRecords            QuickBooksSyncRecord[]
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  @@index([supplierId, invoiceNumber, totalAmount, invoiceDate])
+}
+
+model InvoiceLineItem {
+  id           String          @id @default(cuid())
+  invoiceId    String
+  description  String
+  quantity     Decimal?        @db.Decimal(10,2)
+  unitPrice    Decimal?        @db.Decimal(10,2)
+  amount       Decimal         @db.Decimal(12,2)
+  accountHint  String?
+  invoice      ExtractedInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+model ApprovalRecord {
+  id          String           @id @default(cuid())
+  invoiceId   String
+  userId      String
+  approved    Boolean
+  reason      String?
+  createdAt   DateTime         @default(now())
+  invoice     ExtractedInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model QuickBooksSyncRecord {
+  id                 String           @id @default(cuid())
+  invoiceId          String
+  status             SyncState        @default(PENDING)
+  quickbooksBillId   String?
+  idempotencyKey     String           @unique
+  payload            Json
+  response           Json?
+  errorMessage       String?
+  createdAt          DateTime         @default(now())
+  invoice            ExtractedInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorUserId  String?
+  action       String
+  entityType   String
+  entityId     String
+  before       Json?
+  after        Json?
+  source       String
+  createdAt    DateTime @default(now())
+  actor        User?    @relation(fields: [actorUserId], references: [id])
+}
